@@ -259,6 +259,25 @@ private static func liveEndpoint() -> URL {
 
         XCTAssertEqual(identity.emailHash, "542d240129883c019e106e3b1b2d3f3cb3537c43c425364de8e951d5a3083345")
         XCTAssertEqual(identity.phoneHash, "1a08ef565c13a1e790d8501276243c2c7907e1f6d093cdaec4f23c87e4ea1303")
+        // sha256("41791234567"): the same number without the "+".
+        XCTAssertEqual(identity.phoneDigitsHash, "641b2674c7b3d41f0c5167c163c845f3d899639ebc622d0d3b4632abeb14e6b0")
+    }
+
+    func testPhoneDigitsHashDropsThe00PrefixAndIsNilForAnInvalidNumber() {
+        XCTAssertEqual(
+            FunnelIdentity(phone: "0041 79 123 45 67").phoneDigitsHash,
+            "641b2674c7b3d41f0c5167c163c845f3d899639ebc622d0d3b4632abeb14e6b0"
+        )
+        for invalid in ["+41 79", "+0041791234567", "41+791234567", "+41 79 CALL ME", ""] {
+            let identity = FunnelIdentity(phone: invalid, defaultCountryCode: "CH")
+            XCTAssertNil(identity.phoneDigitsHash, invalid)
+            XCTAssertNil(identity.phoneHash, invalid)
+        }
+        // Without a known country code, a local trunk-0 number cannot resolve to E.164.
+        let unknownRegion = FunnelIdentity(phone: "079 123 45 67", defaultCountryCode: "ZZ")
+        XCTAssertNil(unknownRegion.phoneDigitsHash)
+        XCTAssertNil(unknownRegion.phoneHash)
+        XCTAssertNil(FunnelIdentity(email: "person@example.com").phoneDigitsHash)
     }
 
     func testFirstOpenIncludesHashedPIIAndAvailableDeviceIdentifiers() async throws {
@@ -282,6 +301,7 @@ private static func liveEndpoint() -> URL {
         let firstParty = try XCTUnwrap(json["web_first_party"] as? [String: String])
         XCTAssertEqual(firstParty["email_hash"], "542d240129883c019e106e3b1b2d3f3cb3537c43c425364de8e951d5a3083345")
         XCTAssertEqual(firstParty["phone_hash"], "1a08ef565c13a1e790d8501276243c2c7907e1f6d093cdaec4f23c87e4ea1303")
+        XCTAssertEqual(firstParty["phone_digits_hash"], "641b2674c7b3d41f0c5167c163c845f3d899639ebc622d0d3b4632abeb14e6b0")
         XCTAssertEqual(json["idfa"] as? String, idfa.uuidString.lowercased())
         XCTAssertEqual(json["idfv"] as? String, idfv.uuidString.lowercased())
     }
@@ -314,6 +334,7 @@ private static func liveEndpoint() -> URL {
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
         XCTAssertEqual(json["email_hash"] as? String, "542d240129883c019e106e3b1b2d3f3cb3537c43c425364de8e951d5a3083345")
         XCTAssertEqual(json["phone_hash"] as? String, "1a08ef565c13a1e790d8501276243c2c7907e1f6d093cdaec4f23c87e4ea1303")
+        XCTAssertEqual(json["phone_digits_hash"] as? String, "641b2674c7b3d41f0c5167c163c845f3d899639ebc622d0d3b4632abeb14e6b0")
         XCTAssertEqual(json["idfa"] as? String, idfa.uuidString.lowercased())
         XCTAssertEqual(json["idfv"] as? String, idfv.uuidString.lowercased())
     }

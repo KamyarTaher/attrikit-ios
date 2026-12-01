@@ -93,7 +93,12 @@ final class WireFixtureEmissionTests: XCTestCase {
             ),
             webFirstParty: WebFirstPartyIdentity(FunnelIdentity(
                 emailHash: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
-                phoneHash: "b1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6b1b2"
+                phoneHash: "b1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6b1b2",
+                phoneDigitsHash: "c1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6c1c2",
+                firstNameHash: "d1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6d1d2",
+                lastNameHash: "e1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6e1e2",
+                dobHash: "f1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6f1f2",
+                gender: "f"
             )),
             idfa: nil,
             idfv: LowercaseUUID(wrappedValue: UUID(uuidString: "33333333-3333-4333-8333-333333333333")!),
@@ -150,7 +155,12 @@ final class WireFixtureEmissionTests: XCTestCase {
             ),
             webFirstParty: WebFirstPartyIdentity(FunnelIdentity(
                 emailHash: String(repeating: "0", count: 64),
-                phoneHash: String(repeating: "1", count: 64)
+                phoneHash: String(repeating: "1", count: 64),
+                phoneDigitsHash: String(repeating: "2", count: 64),
+                firstNameHash: String(repeating: "3", count: 64),
+                lastNameHash: String(repeating: "4", count: 64),
+                dobHash: String(repeating: "5", count: 64),
+                gender: "m"
             )),
             idfa: LowercaseUUID(wrappedValue: UUID(uuidString: "44444444-4444-4444-8444-444444444444")!),
             idfv: LowercaseUUID(wrappedValue: UUID(uuidString: "55555555-5555-4555-8555-555555555555")!),
@@ -296,6 +306,11 @@ final class WireFixtureEmissionTests: XCTestCase {
             customerUserID: "usr_authenticated_42",
             emailHash: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
             phoneHash: "b1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6b1b2",
+            phoneDigitsHash: "c1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6c1c2",
+            firstNameHash: "d1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6d1d2",
+            lastNameHash: "e1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6e1e2",
+            dobHash: "f1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6f1f2",
+            gender: "f",
             exactTokenReference: nil,
             idfa: nil,
             idfv: LowercaseUUID(wrappedValue: UUID(uuidString: "33333333-3333-4333-8333-333333333333")!)
@@ -311,6 +326,7 @@ final class WireFixtureEmissionTests: XCTestCase {
             customerUserID: "usr_minimal_only",
             emailHash: nil,
             phoneHash: nil,
+            phoneDigitsHash: nil,
             exactTokenReference: nil,
             idfa: nil,
             idfv: nil
@@ -326,6 +342,11 @@ final class WireFixtureEmissionTests: XCTestCase {
             customerUserID: String(repeating: "u", count: 256),
             emailHash: String(repeating: "e", count: 64),
             phoneHash: String(repeating: "f", count: 64),
+            phoneDigitsHash: String(repeating: "9", count: 64),
+            firstNameHash: String(repeating: "8", count: 64),
+            lastNameHash: String(repeating: "7", count: 64),
+            dobHash: String(repeating: "6", count: 64),
+            gender: "m",
             exactTokenReference: ExactTokenReference(
                 token: "ak1_" + String(repeating: "T", count: 508),
                 kind: "owned_deferred",

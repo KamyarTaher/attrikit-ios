@@ -239,11 +239,10 @@ final class AttriKitLinkTokenTests: XCTestCase {
         // a click that happened on another company's property. That is Apple's definition of
         // tracking, and the data type below declares it. The two TOP-LEVEL keys stay out: Apple
         // TN3181 lists NSPrivacyTracking=true with an empty NSPrivacyTrackingDomains as an invalid
-        // manifest (the shape shipped until 2026-09-15), and the module cannot name a domain. The
-        // host configures the endpoint at runtime, and naming attrikit.io makes iOS block every
-        // request to it, erasure included, for users who decline ATT (shipped in 2.2.0, reverted
-        // in 2.2.1). So the host app declares NSPrivacyTracking and its own domain, and these two
-        // assertions stop either key coming back here.
+        // manifest (the shape shipped until 2026-09-15), and attrikit.io must stay out of
+        // NSPrivacyTrackingDomains so iOS never blocks non-ATT ingest or /v1/privacy/delete for
+        // users who decline ATT (shipped in 2.2.0, reverted in 2.2.1). These two assertions stop
+        // either key coming back here.
         XCTAssertNil(plist["NSPrivacyTracking"])
         XCTAssertNil(plist["NSPrivacyTrackingDomains"])
         let types = try XCTUnwrap(plist["NSPrivacyCollectedDataTypes"] as? [[String: Any]])

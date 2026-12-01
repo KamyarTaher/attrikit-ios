@@ -21,14 +21,14 @@ import UIKit
 /// <string>We use your device identifier to measure advertising performance.</string>
 /// ```
 ///
-/// Because the ingest endpoint is configured by the host at runtime, this module cannot
-/// name that endpoint in its own privacy manifest, and Apple's TN3181 rejects a manifest
-/// that sets `NSPrivacyTracking` with an empty domain list, so the module manifest carries
-/// neither key (its Device ID entry keeps the tracking flag). A host that sends IDFA to
-/// AttriKit must set `NSPrivacyTracking` and add its actual ingest domain to
-/// `NSPrivacyTrackingDomains` in the host app's privacy manifest. Hosts that require a
-/// module-owned declaration can instead ship a fixed ingest endpoint and declare both keys
-/// with that fixed domain in a customized tracking-module manifest.
+/// Keep `attrikit.io` out of `NSPrivacyTrackingDomains` in both SDK and host app privacy
+/// manifests: iOS blocks every request to a listed domain whenever ATT is not authorized,
+/// which would disable non-ATT ingest and `/v1/privacy/delete`. Because Apple's TN3181
+/// rejects a manifest that sets `NSPrivacyTracking` to `true` with an empty domain list,
+/// this module manifest omits both top-level keys (while its Device ID entry keeps the
+/// tracking flag). Host apps with no separate tracking-only domain should also omit both
+/// keys or set `NSPrivacyTracking` to `false`, while keeping App Store Connect App Privacy
+/// answers and `NSUserTrackingUsageDescription` accurate.
 public enum AttriKitTracking {
     private static let systems = TrackingSystemRegistry()
     private static let applicationActivations = ApplicationActivationRegistry()

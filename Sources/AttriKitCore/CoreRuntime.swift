@@ -982,7 +982,11 @@ actor CoreRuntime {
     }
 
     func setFunnelIdentity(_ identity: FunnelIdentity) async {
-        funnelIdentity = identity
+        let merged = funnelIdentity.merged(with: identity)
+        guard merged != funnelIdentity else { return }
+        funnelIdentity = merged
+        guard consent.allowsMeasurement, !deletionPending, apiKey != nil, self.identity != nil else { return }
+        await configuration.storage.setFunnelIdentity(merged)
         await submitIdentify()
     }
 
@@ -1089,6 +1093,19 @@ actor CoreRuntime {
             await configuration.storage.setUserID(pendingUserID)
         } else {
             pendingUserID = await configuration.storage.storedUserID()
+        }
+        let storedFunnel = await configuration.storage.storedFunnelIdentity()
+        let mergedFunnel = storedFunnel.merged(with: funnelIdentity)
+        let funnelChangedFromStored = mergedFunnel != storedFunnel
+        funnelIdentity = mergedFunnel
+        if !mergedFunnel.isEmpty {
+            await configuration.storage.setFunnelIdentity(mergedFunnel)
+            if funnelChangedFromStored {
+                let storedBody = await configuration.storage.firstOpenBody(installEpochID: identity.installEpochID, consent: consent)
+                if identity.localEpochPresent || storedBody != nil {
+                    deferredIdentify = true
+                }
+            }
         }
         let pending = bufferedBeforeStart
         bufferedBeforeStart.removeAll()
@@ -1391,6 +1408,9 @@ actor CoreRuntime {
             // introduced by this fix's own gate, since before the gate existed the flush simply
             // proceeded and succeeded. Caught by the 360 audit before the SDK was tagged.
             case 409:
+                if !funnelIdentity.isEmpty {
+                    deferredIdentify = true
+                }
                 registerFirstOpen()
                 startPolling(after: 0)
                 try? await configuration.storage.setRetryState(nil)
@@ -1485,6 +1505,11 @@ actor CoreRuntime {
             customerUserID: pendingUserID,
             emailHash: funnelIdentity.emailHash,
             phoneHash: funnelIdentity.phoneHash,
+            phoneDigitsHash: funnelIdentity.phoneDigitsHash,
+            firstNameHash: funnelIdentity.firstNameHash,
+            lastNameHash: funnelIdentity.lastNameHash,
+            dobHash: funnelIdentity.dobHash,
+            gender: funnelIdentity.gender,
             exactTokenReference: exactToken,
             // Same consent gate as first-open (wire-review P1-1): the identifier must
             // never travel without ATT authorization, even if the server would drop it.
@@ -2358,6 +2383,7 @@ actor CoreRuntime {
             configuration.diagnostic("AttriKit: queue erasure failed during consent revocation: \(error)")
         }
         await configuration.storage.setUserID(nil)
+        await configuration.storage.setFunnelIdentity(nil)
         do {
             try await configuration.storage.setRetryState(nil)
         } catch {

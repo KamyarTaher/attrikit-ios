@@ -75,13 +75,21 @@ values synchronously on-device and never persists the raw input:
 ```swift
 AttriKit.setFunnelIdentity(
     email: "person@example.com",
-    phone: "+41 79 123 45 67"
+    phone: "+41 79 123 45 67",
+    firstName: "Jane",
+    lastName: "Doe",
+    dateOfBirth: "1990-05-14",
+    gender: "f",
+    defaultCountryCode: "CH"
 )
 ```
 
-Phone numbers must include a country calling code (a leading `+` or `00` is accepted).
-The hashes are included in the first first-open payload when set before startup and in a
-later identify payload when set after startup.
+Phone numbers with a leading `+` or `00` use their explicit country code; local numbers fall back
+to `defaultCountryCode` and then `Locale.current.region`. Both E.164 (`phone_hash`) and digits-only
+(`phone_digits_hash`) SHA-256 digests are sent alongside SHA-256 hashes for `email`, `firstName`,
+`lastName`, `dateOfBirth`, and normalized `gender` (`"m"` or `"f"`). The hashes are included in the
+first first-open payload when set before startup and in a later identify payload when set after
+startup.
 
 ## Custom events, user identity and attribution results
 
@@ -379,15 +387,14 @@ as a withdrawal, which is also how AttriKit learns that ATT was turned off in Se
 sent while consent is not `.trackingGranted`.
 
 The tracking and link-token module manifests carry no `NSPrivacyTracking` and no
-`NSPrivacyTrackingDomains` key, because the SDK cannot know the runtime `AttriKitEndpoint`
-and Apple's TN3181 rejects a manifest that declares tracking with an empty domain list.
-Their collected data types still carry the tracking flag. If the host sends IDFA to
-AttriKit, the **host app must declare `NSPrivacyTracking` and the actual ingest domain in
-its own privacy manifest's `NSPrivacyTrackingDomains`**. As an alternative, a distribution
-that fixes the SDK to one ingest endpoint can declare both keys with that fixed domain in
-its customized module manifest. AttriKit still gates IDFA access on ATT authorization; the
-host declaration is an additional App Store privacy requirement, not a replacement for that
-runtime gate.
+`NSPrivacyTrackingDomains` key. Keep `attrikit.io` out of `NSPrivacyTrackingDomains` in
+your host app's privacy manifest too: iOS blocks every request to any listed domain
+whenever ATT is not authorized, which would disable non-ATT ingest and `/v1/privacy/delete`.
+Because Apple's TN3181 rejects a manifest with `NSPrivacyTracking=true` and an empty domain
+list, omit both keys or set `NSPrivacyTracking=false` if your app connects to no other
+tracking-only domain, while keeping your App Store Connect App Privacy answers and
+`NSUserTrackingUsageDescription` accurate. The SDK modules' collected data types keep their
+tracking flags, and AttriKit still gates IDFA access on ATT authorization.
 
 ## Revocation and deletion identity
 
@@ -413,10 +420,12 @@ host app. For a host using the SDK exactly as documented above, enter these rows
 | Location > Coarse Location | Yes | Yes when a Meta or Google destination is connected; otherwise No | Analytics; App Functionality; Developer's Advertising or Marketing |
 | Contact Info > Email Address | Yes | Yes when a Meta or TikTok destination is connected; otherwise No | Analytics; Developer's Advertising or Marketing |
 | Contact Info > Phone Number | Yes | Yes when a Meta or TikTok destination is connected; otherwise No | Analytics; Developer's Advertising or Marketing |
+| Contact Info > Name | Yes | Yes when a Meta destination is connected; otherwise No | Analytics; Developer's Advertising or Marketing |
+| Other Data > Other Data Types | Yes | Yes when a Meta destination is connected; otherwise No | Analytics; Developer's Advertising or Marketing |
 
-Declare the Email Address row only when the host calls `setFunnelIdentity(email:)` and
-the Phone Number row only when it calls `setFunnelIdentity(phone:)`. The values are
-hashed, but Apple still treats them as their underlying contact-information types.
+Declare these contact and demographic rows only when the host calls `setFunnelIdentity` with
+the matching fields (`email`, `phone`, `firstName`/`lastName`, or `dateOfBirth`/`gender`).
+The values are hashed on-device, but Apple still treats them as their underlying data types.
 
 "Connected" means you set the destination up for this app in AttriKit. Answer a
 conditional row Yes when one of the named destinations is connected, otherwise No. "What
@@ -435,6 +444,8 @@ IP address under the type that matches its use, such as Device ID.
 | Location > Coarse Location | Yes | Yes when a Meta or Google destination is connected; otherwise No | Analytics; App Functionality; Developer's Advertising or Marketing |
 | Contact Info > Email Address | Yes | Yes when a Meta or TikTok destination is connected; otherwise No | Analytics; Developer's Advertising or Marketing |
 | Contact Info > Phone Number | Yes | Yes when a Meta or TikTok destination is connected; otherwise No | Analytics; Developer's Advertising or Marketing |
+| Contact Info > Name | Yes | Yes when a Meta destination is connected; otherwise No | Analytics; Developer's Advertising or Marketing |
+| Other Data > Other Data Types | Yes | Yes when a Meta destination is connected; otherwise No | Analytics; Developer's Advertising or Marketing |
 
 If the host or another SDK links any other data with third-party data for targeted
 advertising or advertising measurement, mark those rows as used for tracking too.
@@ -454,10 +465,9 @@ permission. They send each event you map to a connected Meta, TikTok or Google
 destination, with the data listed below, once the consent your app gave AttriKit for the
 install allows measurement, whether the user allowed tracking, declined it or was never
 asked. The integration shown above gives a user who declines the ATT prompt that
-measurement consent. Of what destinations receive, only the IDFA, Meta's date-of-birth and
-gender hashes, the tracking status sent to each network and, when your app sets no Google
-consent of its own, Google's consent flags follow the tracking consent your app passes to
-AttriKit. A declined tracking consent does not keep the IP address from Google: Google
+measurement consent. Of what destinations receive, only the IDFA, the tracking status sent
+to each network and, when your app sets no Google consent of its own, Google's consent flags
+follow the tracking consent your app passes to AttriKit. A declined tracking consent does not keep the IP address from Google: Google
 loses it only in the cases its entry below names. No setting in AttriKit's dashboard or
 API holds the rest back for a user who declined tracking.
 
@@ -480,12 +490,11 @@ to.
   else the ad click's, and a user agent: that of the browser that clicked the ad when
   AttriKit has the click, else the app's. Both are unhashed, as Meta requires. A SHA-256
   hash of the install's country. A SHA-256 hash derived from the installation ID, as
-  `external_id`. The SHA-256 email and phone hashes your app sent with
-  `setFunnelIdentity`, or that your AttriKit link page captured. Meta's own click and
-  browser IDs (`fbc`, `fbp`) when the ad click carried them. For an install matched on
-  device signals, AttriKit's match confidence. Only when the user authorized tracking: the
-  IDFA, and date-of-birth and gender hashes when AttriKit holds them. Events sent to a
-  dataset linked to a Meta app (`actionSource` set to `app`) also carry the bundle ID, the
+  `external_id`. The SHA-256 email, phone, first-name, last-name, date-of-birth and gender
+  hashes your app sent with `setFunnelIdentity`, or that your AttriKit link page captured.
+  Meta's own click and browser IDs (`fbc`, `fbp`) when the ad click carried them. For an
+  install matched on device signals, AttriKit's match confidence. Only when the user
+  authorized tracking: the IDFA. Events sent to a dataset linked to a Meta app (`actionSource` set to `app`) also carry the bundle ID, the
   app and OS versions and whether the user authorized tracking.
 - **TikTok (Events API 2.0).** The event's name, time, ID and properties, including a
   purchase's value and currency. The same IP address and user agent as Meta. The SHA-256

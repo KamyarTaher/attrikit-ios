@@ -1,5 +1,33 @@
 # AttriKit for iOS: changes
 
+## 2.8.0 (2026-12-01)
+
+### Added
+
+- `AttriKit.setFunnelIdentity` now accepts optional `firstName`, `lastName`, `dateOfBirth`,
+  `gender`, and `defaultCountryCode` parameters alongside `email` and `phone`. `email`, `phone`,
+  `firstName`, `lastName`, and `dateOfBirth` are normalized and SHA-256 hashed on-device, `gender`
+  is normalized to `"m"` or `"f"`, and `defaultCountryCode` is an optional local phone-normalization
+  hint; raw inputs never leave the device.
+- Phone numbers now emit both an E.164 SHA-256 digest (`phone_hash`, for TikTok) and a
+  digits-only SHA-256 digest (`phone_digits_hash`, for Meta Conversions API).
+- Local phone numbers without an explicit leading `+` or `00` country calling code now resolve via
+  `defaultCountryCode`, falling back to `Locale.current.region`.
+
+### Privacy manifest changed (read before upgrading)
+
+- `AttriKitCore`'s `PrivacyInfo.xcprivacy` now also declares `NSPrivacyCollectedDataTypeName`
+  (Name) and `NSPrivacyCollectedDataTypeOtherDataTypes` (date of birth and gender), linked to the
+  installation, for Analytics and Developer Advertising, with the tracking flag off. Declare these
+  rows in App Store Connect only when your app passes those fields to `setFunnelIdentity`.
+- `attrikit.io` stays out of `NSPrivacyTrackingDomains` in both SDK and host app privacy manifests
+  so iOS never blocks non-ATT ingest or `/v1/privacy/delete`.
+
+### Unchanged
+
+- Existing `setFunnelIdentity(email:phone:)` callers remain source-compatible; all new parameters
+  default to `nil`.
+
 ## 2.7.2 (2026-12-01)
 
 ### Changed

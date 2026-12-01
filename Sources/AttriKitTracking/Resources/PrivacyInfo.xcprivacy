@@ -20,10 +20,9 @@
 	<!-- No NSPrivacyTracking and no NSPrivacyTrackingDomains, on purpose. Apple TN3181 lists
 	     "NSPrivacyTracking true with an empty NSPrivacyTrackingDomains" as an INVALID manifest
 	     (the shape this file carried until 2026-09-15), and gives the shape for an SDK that
-	     connects to no tracking domain of its own: remove both keys. This module cannot name a
-	     domain because the host configures the ingest endpoint at runtime, and naming attrikit.io
-	     would make iOS block every request to it, including erasure, for users who decline ATT
-	     (shipped in 2.2.0, reverted in 2.2.1). The DeviceID entry above keeps its tracking flag;
-	     the HOST app declares NSPrivacyTracking and its own ingest domain. -->
+	     connects to no tracking domain of its own: remove both keys. Keep attrikit.io out of
+	     NSPrivacyTrackingDomains in both SDK and host manifests: naming it makes iOS block every
+	     request to it, including non-ATT ingest and /v1/privacy/delete, for users who decline ATT
+	     (shipped in 2.2.0, reverted in 2.2.1). The DeviceID entry above keeps its tracking flag. -->
 </dict>
 </plist>

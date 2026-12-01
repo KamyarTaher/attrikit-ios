@@ -221,6 +221,7 @@ actor SDKStorage {
         static let manualDMAConsent = "io.attrikit.manual-dma-consent"
         static let serverConsent = "io.attrikit.server-consent"
         static let deliveredIDFA = "io.attrikit.delivered-idfa"
+        static let funnelIdentity = "io.attrikit.funnel-identity"
     }
 
     private static let maxConsumedTokens = 128
@@ -456,6 +457,22 @@ actor SDKStorage {
 
     func storedUserID() -> String? {
         migratedString(for: Key.userID)
+    }
+
+    func setFunnelIdentity(_ identity: FunnelIdentity?) {
+        if let identity, !identity.isEmpty, let encoded = try? JSONEncoder().encode(identity) {
+            defaultsBox.value.set(encoded, forKey: Key.funnelIdentity)
+        } else {
+            defaultsBox.value.removeObject(forKey: Key.funnelIdentity)
+        }
+    }
+
+    func storedFunnelIdentity() -> FunnelIdentity {
+        guard let data = defaultsBox.value.data(forKey: Key.funnelIdentity),
+              let decoded = try? JSONDecoder().decode(FunnelIdentity.self, from: data) else {
+            return FunnelIdentity()
+        }
+        return decoded
     }
 
     func setRetryState(_ state: RetryState?) throws {
@@ -941,6 +958,7 @@ actor SDKStorage {
         defaultsBox.value.removeObject(forKey: Key.manualDMAConsent)
         defaultsBox.value.removeObject(forKey: Key.serverConsent)
         defaultsBox.value.removeObject(forKey: Key.deliveredIDFA)
+        defaultsBox.value.removeObject(forKey: Key.funnelIdentity)
         if let firstError { throw firstError }
     }
 

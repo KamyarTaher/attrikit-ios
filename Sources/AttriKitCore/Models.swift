@@ -1,6 +1,6 @@
 import Foundation
 
-let attriKitSDKVersion = "2.7.2"
+let attriKitSDKVersion = "2.8.0"
 
 struct ConsentPayload: Codable, Sendable {
     let state: AttriKitConsent
@@ -123,15 +123,30 @@ struct ExactTokenReference: Codable, Sendable {
 struct WebFirstPartyIdentity: Codable, Equatable, Sendable {
     let emailHash: String?
     let phoneHash: String?
+    let phoneDigitsHash: String?
+    let firstNameHash: String?
+    let lastNameHash: String?
+    let dobHash: String?
+    let gender: String?
 
     init(_ identity: FunnelIdentity) {
         emailHash = identity.emailHash
         phoneHash = identity.phoneHash
+        phoneDigitsHash = identity.phoneDigitsHash
+        firstNameHash = identity.firstNameHash
+        lastNameHash = identity.lastNameHash
+        dobHash = identity.dobHash
+        gender = identity.gender
     }
 
     enum CodingKeys: String, CodingKey {
         case emailHash = "email_hash"
         case phoneHash = "phone_hash"
+        case phoneDigitsHash = "phone_digits_hash"
+        case firstNameHash = "first_name_hash"
+        case lastNameHash = "last_name_hash"
+        case dobHash = "dob_hash"
+        case gender
     }
 }
 
@@ -212,6 +227,11 @@ struct IdentifyEnvelope: Codable, Sendable {
     let customerUserID: String?
     let emailHash: String?
     let phoneHash: String?
+    let phoneDigitsHash: String?
+    var firstNameHash: String? = nil
+    var lastNameHash: String? = nil
+    var dobHash: String? = nil
+    var gender: String? = nil
     let exactTokenReference: ExactTokenReference?
     let idfa: LowercaseUUID?
     let idfv: LowercaseUUID?
@@ -224,6 +244,11 @@ struct IdentifyEnvelope: Codable, Sendable {
         case customerUserID = "customer_user_id"
         case emailHash = "email_hash"
         case phoneHash = "phone_hash"
+        case phoneDigitsHash = "phone_digits_hash"
+        case firstNameHash = "first_name_hash"
+        case lastNameHash = "last_name_hash"
+        case dobHash = "dob_hash"
+        case gender
         case exactTokenReference = "exact_token_ref"
         case idfa, idfv
     }

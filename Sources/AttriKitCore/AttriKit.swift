@@ -256,12 +256,28 @@ public enum AttriKit {
         facade.enqueue { core in await core.setUserID(opaqueID) }
     }
 
-    /// Supplies first-party funnel identifiers for deterministic matching.
+    /// Supplies first-party funnel identifiers for deterministic matching and ad-network match quality.
     ///
-    /// Values are normalized and SHA-256 hashed synchronously on-device. The raw
-    /// email address and phone number are never persisted or captured by async work.
-    public static func setFunnelIdentity(email: String? = nil, phone: String? = nil) {
-        let identity = FunnelIdentity(email: email, phone: phone)
+    /// Values are normalized and SHA-256 hashed synchronously on-device (gender is normalized to `"m"` or `"f"`).
+    /// Raw email addresses, phone numbers, names, and dates of birth are never persisted or captured by async work.
+    public static func setFunnelIdentity(
+        email: String? = nil,
+        phone: String? = nil,
+        firstName: String? = nil,
+        lastName: String? = nil,
+        dateOfBirth: String? = nil,
+        gender: String? = nil,
+        defaultCountryCode: String? = nil
+    ) {
+        let identity = FunnelIdentity(
+            email: email,
+            phone: phone,
+            firstName: firstName,
+            lastName: lastName,
+            dateOfBirth: dateOfBirth,
+            gender: gender,
+            defaultCountryCode: defaultCountryCode
+        )
         facade.enqueue { core in await core.setFunnelIdentity(identity) }
     }
 
