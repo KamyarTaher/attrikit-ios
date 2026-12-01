@@ -7,6 +7,9 @@ import UIKit
 
 protocol PlatformEvidenceProviding: Sendable {
     func appTransactionJWS() async -> String?
+    /// The same read, with how it ended. `progress` counts the attempts, so a caller whose bound
+    /// expires can still say how many were made.
+    func appTransactionCollection(_ progress: AppTransactionProgress) async -> AppTransactionCollection
     func adServicesToken() async -> String?
     /// The same collection, with how it ended. A bare nil could not tell "Apple has no token for
     /// this install" from "the call failed" from "this platform has no AdServices", so a first-open
@@ -21,12 +24,91 @@ protocol PlatformEvidenceProviding: Sendable {
 extension PlatformEvidenceProviding {
     func deviceSignals() -> DeviceSignals? { nil }
 
+    /// Providers that only know the JWS (test doubles) make one attempt.
+    func appTransactionCollection(_ progress: AppTransactionProgress) async -> AppTransactionCollection {
+        progress.recordAttempt()
+        let jws = await appTransactionJWS()
+        return AppTransactionCollection(jws: jws, outcome: jws == nil ? .failed : .collected, attempts: 1)
+    }
+
     /// Providers that only know the token (test doubles) report a token as collected and its
     /// absence as unavailable.
     func adServicesTokenCollection() async -> AdServicesTokenCollection {
         let token = await adServicesToken()
         return AdServicesTokenCollection(token: token, outcome: token == nil ? .unavailable : .collected, attempts: 1)
     }
+}
+
+/// What one `AppTransaction` read that did not throw answered.
+enum AppTransactionRead: Sendable {
+    case verified(String)
+    case unverified
+}
+
+/// How one AppTransaction collection ended. Logged on the device only: nothing here is sent.
+enum AppTransactionOutcome: String, Sendable {
+    case collected
+    /// StoreKit answered with a result it could not verify. Never retried.
+    case unverified
+    /// Every attempt threw, the collection was cancelled, or the platform has no AppTransaction.
+    case failed
+    /// The collection did not finish inside the first-open bound.
+    case timedOut = "timed_out"
+}
+
+struct AppTransactionCollection: Sendable {
+    let jws: String?
+    let outcome: AppTransactionOutcome
+    let attempts: Int
+}
+
+final class AppTransactionProgress: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    var attempts: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+    }
+
+    func recordAttempt() {
+        lock.lock()
+        count += 1
+        lock.unlock()
+    }
+}
+
+/// Up to three reads: at once, then 250 ms and 500 ms after a read that THREW. An unverified result
+/// is an answer and is never retried. The ladder does not call `AppTransaction.refresh()`, which can
+/// show an App Store sign-in. It has no bound of its own: the caller's
+/// (`CoreRuntime.appTransactionBound`) cancels it. Outside `#if os(iOS)` so macOS tests run it.
+func appTransactionLadder(
+    progress: AppTransactionProgress,
+    sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+    read: @Sendable () async throws -> AppTransactionRead
+) async -> AppTransactionCollection {
+    let backoff: [Duration] = [.milliseconds(250), .milliseconds(500)]
+    for attempt in 0...backoff.count {
+        guard !Task.isCancelled else { break }
+        progress.recordAttempt()
+        do {
+            switch try await read() {
+            case .verified(let jws):
+                return AppTransactionCollection(jws: jws, outcome: .collected, attempts: progress.attempts)
+            case .unverified:
+                return AppTransactionCollection(jws: nil, outcome: .unverified, attempts: progress.attempts)
+            }
+        } catch {
+            guard attempt < backoff.count else { break }
+            do {
+                try await sleep(backoff[attempt])
+            } catch {
+                break
+            }
+        }
+    }
+    return AppTransactionCollection(jws: nil, outcome: .failed, attempts: progress.attempts)
 }
 
 /// How one AdServices token collection ended.
@@ -53,24 +135,26 @@ struct ApplePlatformEvidenceProvider: PlatformEvidenceProviding {
     #endif
 
     func appTransactionJWS() async -> String? {
+        await appTransactionCollection(AppTransactionProgress()).jws
+    }
+
+    func appTransactionCollection(_ progress: AppTransactionProgress) async -> AppTransactionCollection {
         #if os(iOS)
-        do {
+        return await appTransactionLadder(progress: progress) {
             let result = try await AppTransaction.shared
-            guard case .verified = result else { return nil }
-            return result.jwsRepresentation
-        } catch {
-            return nil
+            guard case .verified = result else { return .unverified }
+            return .verified(result.jwsRepresentation)
         }
         #else
-        return nil
+        return AppTransactionCollection(jws: nil, outcome: .failed, attempts: 0)
         #endif
     }
 
     /// Three attempts, and the WHOLE ladder has to finish inside the caller's bound.
     ///
-    /// `CoreRuntime.boundedEvidence` gives this 2 seconds and answers nil past them -- deliberately,
-    /// because "a slow StoreKit must never delay the first-open envelope" -- while this ladder slept
-    /// 5 seconds between attempts. The earliest a retry could produce a token was t=5s, three
+    /// `CoreRuntime.collectAdServicesToken` gives this 2 seconds and answers nil past them --
+    /// deliberately, so a slow AdServices does not hold the first-open envelope -- while this ladder
+    /// slept 5 seconds between attempts. The earliest a retry could produce a token was t=5s, three
     /// seconds after the caller had already answered nil, so attempts 2 and 3 could never contribute
     /// anything. A first-launch failure therefore lost the Apple Search Ads token for the life of
     /// the epoch: the envelope is persisted once and re-sent verbatim on every later launch, so the
@@ -79,7 +163,7 @@ struct ApplePlatformEvidenceProvider: PlatformEvidenceProviding {
     /// 250ms then 500ms is 750ms of sleeping inside a 2s budget, leaving room for three
     /// `AAAttribution.attributionToken()` calls. The bound and this ladder are ONE decision written
     /// in two files: change either and the other has to move (the bound is
-    /// `CoreRuntime.collectAdServicesToken`).
+    /// `CoreRuntime.adServicesBound`).
     func adServicesTokenCollection() async -> AdServicesTokenCollection {
         #if os(iOS)
         let backoff: [Duration] = [.milliseconds(250), .milliseconds(500)]
@@ -115,7 +199,7 @@ struct ApplePlatformEvidenceProvider: PlatformEvidenceProviding {
     /// count: three of these in a ladder can hold a large fraction of it for the whole 2s budget at
     /// first open, when the runtime is also draining a queue and racing the bound itself.
     ///
-    /// The bound is the part that makes it more than a slow path. `CoreRuntime.boundedEvidence`
+    /// The bound is the part that makes it more than a slow path. `CoreRuntime.boundedResult`
     /// answers nil past 2 seconds by racing the work against a `Task.sleep`, and the sleeper needs a
     /// free cooperative thread to resume on -- so a blocking call on the pool can delay the very
     /// timeout that exists to bound it. Blocking belongs on a queue that is allowed to block.

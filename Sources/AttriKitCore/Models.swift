@@ -1,6 +1,6 @@
 import Foundation
 
-let attriKitSDKVersion = "2.7.1"
+let attriKitSDKVersion = "2.7.2"
 
 struct ConsentPayload: Codable, Sendable {
     let state: AttriKitConsent

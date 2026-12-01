@@ -1,5 +1,12 @@
 # AttriKit for iOS
 
+This is the iOS SDK of [AttriKit](https://attrikit.io), web-to-app attribution for iOS and Android
+apps that buy ads. Campaign links record each click, this SDK reports the first open, and AttriKit
+labels every install verified, matched, estimated or organic, then calls each campaign scale, cut,
+or hold from return after costs. Conversions go back to Meta and TikTok; RevenueCat brings revenue
+in and Superwall receives verified campaign context. [Docs](https://attrikit.io/en/docs/sdk-ios) ·
+[Pricing](https://attrikit.io/en/pricing) · [MCP server](https://www.npmjs.com/package/@attrkit/mcp)
+
 AttriKit is a consent-aware measurement SDK for first-open attribution, event delivery,
 deferred links, and optional App Tracking Transparency evidence.
 
@@ -123,7 +130,7 @@ let result = await AttriKit.attribution(timeout: .seconds(2))
 ```
 
 An organic install answers `.unattributed`, and `.attributed` carries the campaign together with
-`adsetID`, `adID`, `campaignName`, `networkCampaignID` and, for a device match, `confidence`, as far
+`adsetID`, `adID`, `campaignName`, `networkCampaignID` and, for a Matched install, `confidence`, as far
 as the server has them. The first answer is `provisional` for 72 hours: the SDK keeps asking while
 it is (5s, 30s, 5m, 1h, 3h, 6h after it arrives), so an install first answered organic can become
 attributed. Subscribe to every change with `AttriKit.attributionUpdates()`.
@@ -220,9 +227,9 @@ Superwall.shared.register(placement: "onboarding_paywall", params: parameters)
 ```
 
 Neither dictionary carries a campaign for unresolved, organic, matched, modeled, or otherwise
-non-deterministic attribution ("matched" being a device match). AttriKit never turns
-a modeled campaign estimate or a probabilistic match into a user-level paywall decision;
-`attrkit_status` says `device_matched` so you can still see one arrived.
+non-deterministic attribution. AttriKit never turns a modeled campaign estimate or a Matched
+install into a user-level paywall decision; `attrkit_status` says `device_matched` so you can
+still see one arrived.
 
 To record paywall views, add the `AttriKitSuperwall` product and forward Superwall's events. It
 does not depend on SuperwallKit: conform Superwall's event type once, in your own target.
@@ -509,3 +516,7 @@ to.
 
 `AttriKitLinkToken` only accepts the server's versioned `ak1_` token format. The URL
 query parameter remains `attrkit_token` for wire compatibility.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

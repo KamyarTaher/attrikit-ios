@@ -61,6 +61,8 @@ struct AttriKitTestingConfiguration: Sendable {
     let attributionPollSleep: @Sendable (Duration) async -> Void
     /// Where a consent management platform stores the IAB TCF keys: standard UserDefaults.
     let tcfDefaults: SDKStorage.Defaults
+    /// The AppTransaction read's bound at first open. A seam so a test need not wait it out.
+    let appTransactionBound: Duration
 
     init(
         baseURL: URL,
@@ -74,8 +76,10 @@ struct AttriKitTestingConfiguration: Sendable {
         diagnostic: @escaping @Sendable (String) -> Void = { AttriKitTestingConfiguration.logDiagnostic($0) },
         conversionValues: ConversionValueUpdater = .live,
         attributionPollSleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
-        tcfDefaults: SDKStorage.Defaults = .standard
+        tcfDefaults: SDKStorage.Defaults = .standard,
+        appTransactionBound: Duration = CoreRuntime.appTransactionBound
     ) {
+        self.appTransactionBound = appTransactionBound
         self.conversionValues = conversionValues
         self.attributionPollSleep = attributionPollSleep
         self.tcfDefaults = tcfDefaults
@@ -168,6 +172,11 @@ struct BackgroundRetryScheduler: Sendable {
     }
 }
 
+struct TimedAppTransactionCollection: Sendable {
+    let collection: AppTransactionCollection
+    let latencyMilliseconds: Int
+}
+
 struct TimedAdServicesCollection: Sendable {
     let collection: AdServicesTokenCollection
     let latencyMilliseconds: Int
@@ -186,6 +195,13 @@ actor CoreRuntime {
     }
 
     private static let sessionGap: TimeInterval = 30
+
+    /// The first-open bound of the Apple Ads token. Its ladder is sized to fit it.
+    static let adServicesBound: Duration = .seconds(2)
+    /// The first-open bound of the AppTransaction read. It has its own since 27 of the pilot's 33
+    /// receiptless new installs were sent after the 2 s bound had run out
+    /// (planning/audits/2026-12-01-storekit-receiptless/RESULTS.md).
+    static let appTransactionBound: Duration = .seconds(5)
 
     /// The published retry contract (docs/sdk-ios "Delivery guarantees", packages/sdk-ios/README.md,
     /// apps/web/public/llms.txt): one initial first-open attempt plus up to six scheduled retries on
@@ -1200,8 +1216,11 @@ actor CoreRuntime {
             persistedBody = refreshed
         }
         // Platform evidence is best-effort and BOUNDED: AppTransaction.shared can hang on
-        // simulators/sandboxes (it does not throw), and a slow StoreKit must never delay the
-        // first-open envelope — click-to-install timing is the product's accuracy substrate.
+        // simulators/sandboxes (it does not throw). The Apple Ads token is bounded at 2 s. The
+        // AppTransaction read has 5 s, so a slow StoreKit delays the send by up to that: without
+        // it the install carries no Apple purchase time, which almost every credit uses
+        // (planning/audits/2026-12-01-storekit-receiptless/RESULTS.md). `occurredAt` is taken
+        // before either read is awaited.
         let evidence = configuration.evidence
         let deviceEvidence = configuration.deviceEvidence()
         // ONE consent snapshot builds the envelope AND records it below. `consent` was read twice
@@ -1213,19 +1232,22 @@ actor CoreRuntime {
         var producingConsent = consent
         var envelope: FirstOpenEnvelope?
         var tokenCollection: TimedAdServicesCollection?
+        var transactionCollection: TimedAppTransactionCollection?
         if persistedBody == nil {
             // Collected ONLY when a body is being built. These two `async let`s used to sit above
             // this branch, and an `async let` starts its child the moment it is declared: every
             // relaunch replaying a persisted body also made a network-backed AdServices call and
             // an AppTransaction read whose results nothing used, and held this task open until
-            // the implicit await at scope exit, up to the 2-second bound after its request had
+            // the implicit await at scope exit, up to the evidence bound after its request had
             // already gone.
-            async let transaction = Self.boundedEvidence { await evidence.appTransactionJWS() }
+            async let transaction = Self.collectAppTransaction(evidence, bound: configuration.appTransactionBound)
             async let adServices = Self.collectAdServicesToken(evidence)
             let occurredAt = configuration.now()
             let appVersion = configuration.evidence.appVersion()
             let coarseContext = configuration.evidence.coarseContext()
-            let appTransactionJWS = await transaction
+            let readTransaction = await transaction
+            transactionCollection = readTransaction
+            let appTransactionJWS = readTransaction.collection.jws
             let collected = await adServices
             tokenCollection = collected
             let asaToken = collected.collection.token
@@ -1293,6 +1315,9 @@ actor CoreRuntime {
                         installEpochID: identity.installEpochID,
                         consent: producingConsent
                     )
+                    if let transactionCollection {
+                        logAppTransactionCollection(transactionCollection, epoch: identity.installEpochID)
+                    }
                     if let tokenCollection {
                         await recordAppleAdsTokenCollection(tokenCollection, epoch: identity.installEpochID)
                     }
@@ -2116,35 +2141,54 @@ actor CoreRuntime {
         }
     }
 
-    /// Races a best-effort evidence provider against a wall-clock bound; nil on timeout.
-    private static func boundedEvidence(seconds: Int = 2, _ operation: @escaping @Sendable () async -> String?) async -> String? {
-        await boundedResult(seconds: seconds) { await operation() } ?? nil
-    }
-
-    private static func boundedResult<Value: Sendable>(seconds: Int = 2, _ operation: @escaping @Sendable () async -> Value) async -> Value? {
+    /// Races a best-effort evidence provider against a wall-clock bound; nil on timeout. The work
+    /// is left running unless `cancelsOnTimeout`.
+    private static func boundedResult<Value: Sendable>(
+        _ bound: Duration,
+        cancelsOnTimeout: Bool = false,
+        _ operation: @escaping @Sendable () async -> Value
+    ) async -> Value? {
         await withCheckedContinuation { continuation in
             let race = EvidenceResultRace<Value>(continuation: continuation)
-            Task {
+            let work = Task {
                 race.resolve(with: await operation())
             }
             Task {
-                try? await Task.sleep(for: .seconds(seconds))
+                try? await Task.sleep(for: bound)
+                // Resolved BEFORE the cancel, so the answer a cancelled read gives cannot win.
                 race.resolve(with: nil)
+                if cancelsOnTimeout { work.cancel() }
             }
         }
     }
 
+    private static func milliseconds(since started: ContinuousClock.Instant) -> Int {
+        let elapsed = started.duration(to: ContinuousClock().now).components
+        return Int(elapsed.seconds) * 1_000 + Int(elapsed.attoseconds / 1_000_000_000_000_000)
+    }
+
+    /// One AppTransaction collection under its own bound. Cancelled at the bound, so the ladder
+    /// makes no further attempt for an envelope that has gone without it.
+    private static func collectAppTransaction(
+        _ evidence: PlatformEvidenceProviding,
+        bound: Duration
+    ) async -> TimedAppTransactionCollection {
+        let started = ContinuousClock().now
+        let progress = AppTransactionProgress()
+        let collection = await boundedResult(bound, cancelsOnTimeout: true) {
+            await evidence.appTransactionCollection(progress)
+        } ?? AppTransactionCollection(jws: nil, outcome: .timedOut, attempts: progress.attempts)
+        return TimedAppTransactionCollection(collection: collection, latencyMilliseconds: milliseconds(since: started))
+    }
+
     /// One AdServices collection under the first-open bound, with how it ended and how long it took.
-    /// The 2-second bound is the one `ApplePlatformEvidenceProvider.adServicesTokenCollection`'s
+    /// `adServicesBound` is the one `ApplePlatformEvidenceProvider.adServicesTokenCollection`'s
     /// ladder is sized to fit; change either and the other has to move.
     private static func collectAdServicesToken(_ evidence: PlatformEvidenceProviding) async -> TimedAdServicesCollection {
-        let clock = ContinuousClock()
-        let started = clock.now
-        let collection = await boundedResult { await evidence.adServicesTokenCollection() }
+        let started = ContinuousClock().now
+        let collection = await boundedResult(adServicesBound) { await evidence.adServicesTokenCollection() }
             ?? AdServicesTokenCollection(token: nil, outcome: .timedOut, attempts: 0)
-        let elapsed = started.duration(to: clock.now).components
-        let milliseconds = Int(elapsed.seconds) * 1_000 + Int(elapsed.attoseconds / 1_000_000_000_000_000)
-        return TimedAdServicesCollection(collection: collection, latencyMilliseconds: milliseconds)
+        return TimedAdServicesCollection(collection: collection, latencyMilliseconds: milliseconds(since: started))
     }
 
     /// Apple: the token "has a 24-hour TTL", and "If the POST API call exceeds 24 hours, a 404
@@ -2255,6 +2299,15 @@ actor CoreRuntime {
         guard timed.collection.outcome != .collected else { return }
         configuration.diagnostic(
             "AttriKit: the first-open carries no Apple Ads token (\(timed.collection.outcome.rawValue) after \(timed.collection.attempts) attempt(s), \(timed.latencyMilliseconds) ms). An install from an Apple Ads tap cannot be matched deterministically without it."
+        )
+    }
+
+    /// Says how the AppTransaction read of a body just built ended. A device diagnostic only:
+    /// nothing is sent or stored, and the JWS is never part of the line.
+    private func logAppTransactionCollection(_ timed: TimedAppTransactionCollection, epoch: UUID) {
+        guard !deletionPending, identity?.installEpochID == epoch else { return }
+        configuration.diagnostic(
+            "AttriKit: first-open AppTransaction read: \(timed.collection.outcome.rawValue) after \(timed.collection.attempts) attempt(s), \(timed.latencyMilliseconds) ms."
         )
     }
 

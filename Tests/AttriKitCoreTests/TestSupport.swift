@@ -210,7 +210,8 @@ func makeTestConfiguration(
     lifecycle: ApplicationLifecycleObserving = ApplicationLifecycleObserver(),
     diagnostic: @escaping @Sendable (String) -> Void = { _ in },
     attributionPollSleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
-    tcfDefaults: UserDefaults? = nil
+    tcfDefaults: UserDefaults? = nil,
+    appTransactionBound: Duration = CoreRuntime.appTransactionBound
 ) -> AttriKitTestingConfiguration {
     let suite = defaults ?? UserDefaults(suiteName: "AttriKitTests.\(UUID())")!
     let folder = directory ?? FileManager.default.temporaryDirectory.appendingPathComponent("AttriKitTests-\(UUID())")
@@ -224,7 +225,8 @@ func makeTestConfiguration(
         lifecycle: lifecycle,
         diagnostic: diagnostic,
         attributionPollSleep: attributionPollSleep,
-        tcfDefaults: .init(value: tcfDefaults ?? UserDefaults(suiteName: "AttriKitTests.tcf.\(UUID())")!)
+        tcfDefaults: .init(value: tcfDefaults ?? UserDefaults(suiteName: "AttriKitTests.tcf.\(UUID())")!),
+        appTransactionBound: appTransactionBound
     )
 }
 

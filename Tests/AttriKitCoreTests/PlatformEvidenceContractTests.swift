@@ -229,7 +229,7 @@ final class PlatformEvidenceContractTests: XCTestCase {
 
     /// `AAAttribution.attributionToken()` is synchronous and network-backed. Awaiting it directly
     /// blocks a cooperative thread for up to the whole 2s evidence budget, three times over, and the
-    /// `Task.sleep` that enforces that budget in `CoreRuntime.boundedEvidence` needs a cooperative
+    /// `Task.sleep` that enforces that budget in `CoreRuntime.boundedResult` needs a cooperative
     /// thread of its own to resume on.
     func testTheBlockingAdServicesCallNeverRunsOnTheCooperativePool() throws {
         let text = try productionSource()

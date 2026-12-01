@@ -617,7 +617,11 @@ private static func liveEndpoint() -> URL {
     func testFirstOpenDoesNotAwaitSuspendedEvidencePastDeadline() async {
         let evidence = SuspendedEvidence()
         let transport = StubTransport { _, _ in successResult() }
-        let runtime = CoreRuntime(configuration: makeTestConfiguration(transport: transport, evidence: evidence))
+        let runtime = CoreRuntime(configuration: makeTestConfiguration(
+            transport: transport,
+            evidence: evidence,
+            appTransactionBound: .seconds(1)
+        ))
         let start = ContinuousClock().now
 
         await runtime.start(apiKey: String(repeating: "k", count: 20), consent: .measurementGranted)

@@ -1,5 +1,24 @@
 # AttriKit for iOS: changes
 
+## 2.7.2 (2026-12-01)
+
+### Changed
+
+- The first open now waits up to 5 seconds for the App Store's signed app transaction, instead of 2.
+  Sometimes StoreKit took longer than 2 seconds to answer, and the first open then went without it.
+  The Apple Ads token keeps its 2-second limit. The first open can now be sent up to 3 seconds later
+  than before, when the read is slow or fails and is tried again; the time the SDK records for it is
+  still taken before the wait.
+- A read of the app transaction that fails with an error is tried again after 250 ms, then 500 ms,
+  inside that limit. A result StoreKit cannot verify is not tried again, and the SDK never asks
+  StoreKit to refresh the transaction, which can show an App Store sign-in.
+- The SDK's diagnostic log now says how that read ended (collected, unverified, failed or timed_out),
+  after how many attempts and how long it took. Nothing new is sent, and the SDK stores nothing new.
+
+### Unchanged
+
+- No API, wire or privacy manifest change.
+
 ## 2.7.1 (2026-10-21)
 
 ### Privacy manifest changed (read before upgrading)
