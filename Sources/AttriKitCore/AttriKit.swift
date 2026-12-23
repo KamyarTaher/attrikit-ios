@@ -252,8 +252,25 @@ public enum AttriKit {
         await facade.withRuntime { core in await core.handle(url) }
     }
 
+    /// Sets the opaque id your own backend knows this user by, such as RevenueCat's app user id. `nil`
+    /// or an empty string clears it. An id longer than 256 UTF-8 bytes or containing "@" is refused
+    /// and the id already set stays.
+    ///
+    /// The values given to `setFunnelIdentity` belong to the user id they were set with. Setting
+    /// another user's id drops them, so call `setUserID` first and `setFunnelIdentity` after it when
+    /// someone signs in. Values set before the first user id are kept and linked to it, and so are
+    /// those set under one of RevenueCat's anonymous ids when the account's id follows.
     public static func setUserID(_ opaqueID: String?) {
         facade.enqueue { core in await core.setUserID(opaqueID) }
+    }
+
+    /// Forgets the signed-in user on this device: the user id and everything given to
+    /// `setFunnelIdentity`. Call it when someone signs out, whether or not measurement has started.
+    ///
+    /// The install, its attribution, its consent and its queued events are kept, and nothing is sent.
+    /// To erase what the server holds, use `deleteData()`.
+    public static func resetUser() {
+        facade.enqueue { core in await core.resetUser() }
     }
 
     /// Supplies first-party funnel identifiers for deterministic matching and ad-network match quality.

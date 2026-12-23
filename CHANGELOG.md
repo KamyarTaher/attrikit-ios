@@ -1,5 +1,33 @@
 # AttriKit for iOS: changes
 
+## 2.9.0 (2026-12-23)
+
+### Fixed
+
+- When a second person signed in on the same device, their user id could be sent with the email, phone,
+  name, date of birth and gender hashes of the first, because `setUserID` kept them. The values given
+  to `setFunnelIdentity` now belong to the user id they were set with, and another user's id drops
+  them, across launches too. No code change is needed.
+- `setUserID(nil)` before `start` was forgotten when an earlier launch had stored a user id. Calls
+  about the user made before `start` now apply in the order you made them.
+- After a sign-out, `setUserID(nil)` included, no request carries the values of whoever left, a first
+  open still waiting for a connection included. They are kept on the device for that person's return.
+- A user id that could not be sent is tried again before the events recorded after it. Those events do
+  not wait when that try fails too.
+- A user id or values set while consent was `.unknown` are now sent once measurement is granted again.
+
+### Added
+
+- `AttriKit.resetUser()` for a sign-out: it forgets the user id and those values on the device, keeps
+  the install and its attribution, and sends nothing.
+
+### Order of calls
+
+- When the signed-in user changes, call `setUserID` before `setFunnelIdentity`. Values set first are
+  taken as the previous user's and dropped with them, unless that user signed out.
+- Values set before the first user id, or under one of RevenueCat's anonymous ids, are still linked to
+  the account's id that follows.
+
 ## 2.8.0 (2026-12-01)
 
 ### Added

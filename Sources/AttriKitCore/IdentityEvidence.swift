@@ -11,6 +11,91 @@ struct DeviceEvidence: Codable, Equatable, Sendable {
     }
 }
 
+/// The user id and the hashes that describe the same person, changed together so that one person's
+/// id never leaves with another's hashes.
+struct UserIdentity: Equatable, Sendable {
+    private(set) var userID: String?
+    private(set) var hashes = FunnelIdentity()
+    /// `FunnelIdentity.owner(for:)` of the user the hashes belong to. It outlives a sign-out, so the
+    /// next user is told apart from the same one coming back. Nil until a user id claims the hashes.
+    private(set) var owner: String?
+
+    init() {}
+
+    /// Restores a stored record. One written before owners existed belongs to the id stored with it.
+    init(userID: String?, hashes: FunnelIdentity, owner: String?) {
+        self.userID = userID
+        self.hashes = hashes
+        self.owner = owner ?? userID.flatMap(FunnelIdentity.owner(for:))
+    }
+
+    /// A nil id is a sign-out: the hashes stay, still owned by whoever left. An id of someone else
+    /// drops them, and an id that follows hashes no one owns claims them.
+    mutating func setUserID(_ newID: String?) {
+        userID = newID
+        guard let newID else { return }
+        let newOwner = FunnelIdentity.owner(for: newID)
+        if owner != nil, owner != newOwner { hashes = FunnelIdentity() }
+        owner = newOwner
+    }
+
+    /// Returns whether anything changed. After a sign-out, new hashes start the next person's record
+    /// instead of completing the previous one's, a value both share included.
+    @discardableResult
+    mutating func add(_ incoming: FunnelIdentity) -> Bool {
+        guard !incoming.isEmpty else { return false }
+        let previous = self
+        if userID == nil, owner != nil {
+            hashes = incoming
+            owner = nil
+        } else {
+            hashes = hashes.merged(with: incoming)
+        }
+        return self != previous
+    }
+
+    /// Someone who had an id has signed out and no one has followed. Their hashes are kept on the
+    /// device for their return and describe nobody who is present.
+    var isSignedOut: Bool { userID == nil && owner != nil }
+
+    /// The hashes a request may carry: those of whoever is present.
+    var presentHashes: FunnelIdentity { isSignedOut ? FunnelIdentity() : hashes }
+
+    /// Whether a first open built for `previous` may describe someone who is no longer present. A
+    /// person who corrects or completes their own values has not left.
+    func dropped(from previous: UserIdentity) -> Bool {
+        isSignedOut
+            || (previous.owner != nil && previous.owner != owner)
+            || previous.hashes.merged(with: hashes) != hashes
+    }
+
+    /// Returns whether anything changed.
+    @discardableResult
+    mutating func apply(_ change: IdentityChange) -> Bool {
+        switch change {
+        case .user(let id):
+            let previous = self
+            setUserID(id)
+            return self != previous
+        case .hashes(let hashes):
+            return add(hashes)
+        case .reset:
+            let previous = self
+            self = UserIdentity()
+            return self != previous
+        }
+    }
+}
+
+/// One call of the host about its user. Those made before the stored record is read are kept in order
+/// and replayed on top of it: a sign-out followed by another person's email cannot be told from the
+/// email alone once they are collapsed into one value.
+enum IdentityChange: Equatable, Sendable {
+    case user(String?)
+    case hashes(FunnelIdentity)
+    case reset
+}
+
 struct FunnelIdentity: Codable, Equatable, Sendable {
     let emailHash: String?
     let phoneHash: String?
@@ -96,6 +181,13 @@ struct FunnelIdentity: Codable, Equatable, Sendable {
             dobHash: incoming.dobHash ?? dobHash,
             gender: incoming.gender ?? gender
         )
+    }
+
+    /// Whose hashes these are, for one user id: a digest, so a signed-out id is not kept on disk.
+    /// Nil for RevenueCat's anonymous ids, which name no one yet: the account id that follows one is
+    /// the same person signing up.
+    static func owner(for userID: String) -> String? {
+        userID.hasPrefix("$RCAnonymousID:") ? nil : sha256(userID)
     }
 
     static func normalizedEmail(_ value: String) -> String? {

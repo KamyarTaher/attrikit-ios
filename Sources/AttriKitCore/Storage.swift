@@ -222,6 +222,7 @@ actor SDKStorage {
         static let serverConsent = "io.attrikit.server-consent"
         static let deliveredIDFA = "io.attrikit.delivered-idfa"
         static let funnelIdentity = "io.attrikit.funnel-identity"
+        static let funnelIdentityOwner = "io.attrikit.funnel-identity-owner"
     }
 
     private static let maxConsumedTokens = 128
@@ -447,24 +448,46 @@ actor SDKStorage {
         defaultsBox.value.set(tokens, forKey: Key.consumedTokens)
     }
 
-    func setUserID(_ userID: String?) {
-        if let userID {
+    /// What a change of user does to the hashes in the stored first-open body.
+    enum FirstOpenHashes: Sendable {
+        case kept
+        /// Dropped unless the server is known to hold those bytes: a relaunch repeats them, and
+        /// changing them would take nothing back.
+        case droppedWhileWaiting
+        case dropped
+    }
+
+    /// The id, the hashes, their owner and what the stored first open says of them in one call, so no
+    /// reader finds one person's id beside another's hashes.
+    func setUserIdentity(_ identity: UserIdentity, firstOpenHashes: FirstOpenHashes = .kept) {
+        if firstOpenHashes != .kept { dropFirstOpenHashes(evenIfRegistered: firstOpenHashes == .dropped) }
+        if let userID = identity.userID {
             defaultsBox.value.set(userID, forKey: Key.userID.current)
         } else {
             removeValues(for: Key.userID)
         }
-    }
-
-    func storedUserID() -> String? {
-        migratedString(for: Key.userID)
-    }
-
-    func setFunnelIdentity(_ identity: FunnelIdentity?) {
-        if let identity, !identity.isEmpty, let encoded = try? JSONEncoder().encode(identity) {
+        if !identity.hashes.isEmpty, let encoded = try? JSONEncoder().encode(identity.hashes) {
             defaultsBox.value.set(encoded, forKey: Key.funnelIdentity)
         } else {
             defaultsBox.value.removeObject(forKey: Key.funnelIdentity)
         }
+        if let owner = identity.owner {
+            defaultsBox.value.set(owner, forKey: Key.funnelIdentityOwner)
+        } else {
+            defaultsBox.value.removeObject(forKey: Key.funnelIdentityOwner)
+        }
+    }
+
+    func storedUserIdentity() -> UserIdentity {
+        UserIdentity(
+            userID: storedUserID(),
+            hashes: storedFunnelIdentity(),
+            owner: defaultsBox.value.string(forKey: Key.funnelIdentityOwner)
+        )
+    }
+
+    func storedUserID() -> String? {
+        migratedString(for: Key.userID)
     }
 
     func storedFunnelIdentity() -> FunnelIdentity {
@@ -510,6 +533,17 @@ actor SDKStorage {
         } else {
             defaultsBox.value.removeObject(forKey: Key.firstOpenBody)
         }
+    }
+
+    func dropFirstOpenHashes(evenIfRegistered: Bool) {
+        guard let stored = defaultsBox.value.data(forKey: Key.firstOpenBody),
+              let persisted = try? JSONDecoder().decode(PersistedFirstOpenBody.self, from: stored),
+              evenIfRegistered || serverConsent(installEpochID: persisted.installEpochID) == nil else { return }
+        try? setFirstOpenBody(
+            FirstOpenEnvelope.withoutHashes(persisted.body),
+            installEpochID: persisted.installEpochID,
+            consent: persisted.consent
+        )
     }
 
     func firstOpenBody(installEpochID: UUID, consent: AttriKitConsent) -> Data? {
@@ -959,6 +993,7 @@ actor SDKStorage {
         defaultsBox.value.removeObject(forKey: Key.serverConsent)
         defaultsBox.value.removeObject(forKey: Key.deliveredIDFA)
         defaultsBox.value.removeObject(forKey: Key.funnelIdentity)
+        defaultsBox.value.removeObject(forKey: Key.funnelIdentityOwner)
         if let firstError { throw firstError }
     }
 

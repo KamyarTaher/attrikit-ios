@@ -1,6 +1,6 @@
 import Foundation
 
-let attriKitSDKVersion = "2.8.0"
+let attriKitSDKVersion = "2.9.0"
 
 struct ConsentPayload: Codable, Sendable {
     let state: AttriKitConsent
@@ -180,7 +180,7 @@ struct FirstOpenEnvelope: Codable, Sendable {
     let appTransactionJWS: String?
     let asaToken: String?
     let exactTokenReference: ExactTokenReference?
-    let webFirstParty: WebFirstPartyIdentity?
+    var webFirstParty: WebFirstPartyIdentity?
     let idfa: LowercaseUUID?
     let idfv: LowercaseUUID?
     let localLineagePresent: Bool
@@ -216,6 +216,16 @@ struct FirstOpenEnvelope: Codable, Sendable {
         case localEpochPresent = "local_epoch_present"
         case localSignalsConflict = "local_signals_conflict"
         case deviceSignals = "device_signals"
+    }
+}
+
+extension FirstOpenEnvelope {
+    /// The same encoded envelope without the hashes of the person it was built for.
+    static func withoutHashes(_ body: Data) -> Data {
+        guard var object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              object.removeValue(forKey: CodingKeys.webFirstParty.rawValue) != nil,
+              let rewritten = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]) else { return body }
+        return rewritten
     }
 }
 

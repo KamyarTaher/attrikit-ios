@@ -1,5 +1,8 @@
 # AttriKit for iOS
 
+[![Swift versions](https://img.shields.io/endpoint?url=https%3A%2F%2Fswiftpackageindex.com%2Fapi%2Fpackages%2FKamyarTaher%2Fattrikit-ios%2Fbadge%3Ftype%3Dswift-versions)](https://swiftpackageindex.com/KamyarTaher/attrikit-ios)
+[![Platforms](https://img.shields.io/endpoint?url=https%3A%2F%2Fswiftpackageindex.com%2Fapi%2Fpackages%2FKamyarTaher%2Fattrikit-ios%2Fbadge%3Ftype%3Dplatforms)](https://swiftpackageindex.com/KamyarTaher/attrikit-ios)
+
 This is the iOS SDK of [AttriKit](https://attrikit.io), web-to-app attribution for iOS and Android
 apps that buy ads. Campaign links record each click, this SDK reports the first open, and AttriKit
 labels every install verified, matched, estimated or organic, then calls each campaign scale, cut,
@@ -30,10 +33,10 @@ For a package manifest:
 
 ```swift
 dependencies: [
-    // 2.5.0 adds installID, userAttributes, attributionUpdates and AttriKitSuperwall.
-    // Every version from 2.2.1 restores the privacy manifests' empty tracking-domain
-    // lists; 2.2.0 could block ingest and erasure when ATT was not authorized.
-    .package(url: "https://github.com/KamyarTaher/attrikit-ios", from: "2.5.0"),
+    // 2.7.0 is the floor: the first open carries the device model, time zone and screen
+    // size from 2.7.0, and Google's EU consent needs 2.6.0. `from:` resolves the newest 2.x
+    // release; an existing Package.resolved pinned below 2.7.0 must be updated.
+    .package(url: "https://github.com/KamyarTaher/attrikit-ios", from: "2.7.0"),
 ]
 ```
 
@@ -55,7 +58,10 @@ In DEBUG builds you may point at `http://127.0.0.1:port` for a local capture sta
 missing or invalid key traps in DEBUG and disables attribution — it never silently
 targets another host.
 
-Then start measurement after obtaining the app's measurement consent:
+Then start measurement at launch with `.measurementGranted`, the consent the integration in this
+README gives every user (an app that links `AttriKitTracking` starts with `.trackingGranted` when
+ATT is already authorized: see "App Tracking Transparency" below). Do not wait for the ATT answer:
+the first open goes out without the IDFA, and a later ATT grant only adds it.
 
 ```swift
 import AttriKitCore
@@ -103,11 +109,34 @@ AttriKit.track(try AttriKitEvent("stencil_created", version: 1),
 
 Attach your own user id (opaque string, max 256 bytes; strings containing @ are
 rejected, so emails are not accepted). This is the join key server-side webhooks
-use — with RevenueCat, pass the app user id:
+use. With RevenueCat, configure it as usual at launch and pass its app user id, then pass it again
+every time it changes (after `logIn` or `logOut`), so later purchases still join the install. Calls
+made before `start` has run are kept in order and applied once it runs:
 
 ```swift
+Purchases.configure(withAPIKey: "appl_…")
+// An app that links AttriKitTracking uses the launch lines of "App Tracking Transparency" below
+// instead of this one: register the module first, and start with .trackingGranted when ATT is
+// already authorized.
+AttriKit.start(apiKey: "YOUR_PUBLISHABLE_KEY", consent: .measurementGranted)
+AttriKit.setUserID(Purchases.shared.appUserID)
+
+// Later, whenever the RevenueCat user changes:
+_ = try await Purchases.shared.logIn(yourUserID)
 AttriKit.setUserID(Purchases.shared.appUserID)
 ```
+
+The values given to `setFunnelIdentity` belong to the user id they were set with, and another user's
+id never travels with them. When someone signs in, call `setUserID` first and `setFunnelIdentity`
+after it. Values set before the first user id, or under one of RevenueCat's anonymous ids, are linked
+to the account's id that follows. When someone signs out, call `AttriKit.resetUser()`: it forgets the
+user id and those values on the device, keeps the install and its attribution, and sends nothing.
+
+Give each person one stable id, and never pass an id of your own for a guest: once two different ids
+have been set on one phone, AttriKit cannot tell whose those values are and sends none of them for
+that phone. RevenueCat's anonymous ids do not count. After a sign-out, the events of a guest or of a
+RevenueCat anonymous id can still be matched with the values AttriKit already received for the person
+before, until another user id is set.
 
 Or the other way round: hand AttriKit's own installation id to your backend. `AttriKit.installID`
 is the installation id the SDK is measuring under, spelled exactly as AttriKit sends it
@@ -127,8 +156,31 @@ Task {
 }
 ```
 
-It changes only when AttriKit's own measurement does: a reinstall that did not keep the Keychain, a
-completed deletion, or a launch whose Keychain could not be read.
+In this form RevenueCat is configured only once that `Task` has run, so nothing may touch
+`Purchases.shared` before it (RevenueCat traps when it is read before `configure`), and a `nil`
+answer configures RevenueCat with its own anonymous id, which joins nothing. An app that cannot
+hold every RevenueCat call until then uses `setUserID` above instead.
+
+The installation id changes only when AttriKit's own measurement does: a reinstall that did not
+keep the Keychain, a completed deletion, or a launch whose Keychain could not be read.
+
+Selling through StoreKit 2 without RevenueCat: set your app's App Store Server Notifications URL
+(version 2, in App Store Connect) to the endpoint Dashboard → Integrations shows, and Apple reports
+each purchase, renewal and refund to AttriKit itself, including the renewals it bills while the app
+stays closed. Pass the installation id as the purchase's app account token, and every notification
+of that purchase carries the key that joins it to this install:
+
+```swift
+if let installID = await AttriKit.installID(), let token = UUID(uuidString: installID) {
+    _ = try await product.purchase(options: [.appAccountToken(token)])
+} else {
+    _ = try await product.purchase()
+}
+```
+
+An app that already sets the app account token to its own user's UUID passes that same UUID string
+to `AttriKit.setUserID` instead. With neither, a purchase still joins its install wherever Apple
+signs its `appTransactionId` into the transaction: the SDK's first open has already verified it.
 
 Read how the install was attributed (method, network, campaign, finality) to
 personalize onboarding or paywall placements:
@@ -148,6 +200,9 @@ through a universal link or an explicit, consented pasteboard read. The public t
 APIs live in the AttriKitLinkToken module:
 
 ```swift
+import AttriKitCore
+import AttriKitLinkToken
+
 _ = await AttriKit.handle(url)                        // universal links
 let result = await AttriKitLinkToken.consumePasteboard()
 // .consentRequired until consent is .trackingGranted; the call itself is the opt-in
@@ -180,6 +235,44 @@ iOS rejects the submission and AttriKit reports the failure through the system l
     <string>io.attrikit.sdk.retry</string>
 </array>
 ```
+
+## Events your ad networks optimise on
+
+Each connected Meta or TikTok destination names one sender per event family (install, session,
+trial, subscription, purchase, refund, paywall, business): AttriKit's SDK, RevenueCat or your
+servers. A destination receives a family's events from its sender only, so a purchase RevenueCat
+reports is not sent a second time from the SDK. With RevenueCat connected, assign Purchases,
+Subscriptions and Refunds to RevenueCat in the destination's Event senders card, and Trials too
+when the app does not track `trial_started` itself.
+
+Meta and TikTok optimise on standard events only. On their web events, the default, AttriKit
+renames these canonical events; every other name, `checkout_started` included, arrives as a custom
+event under its own name, usable for reporting and audiences:
+
+| Canonical event | Standard name |
+| --- | --- |
+| `first_open` (sent by the SDK) | `Lead` |
+| `trial_started`, `intro_started` | `StartTrial` |
+| `subscription_started`, `rc_trial_converted` (a trial's first paid renewal, from RevenueCat) | `Subscribe` |
+| `purchase`, `purchase_completed`, `subscription_renewed` | `Purchase` |
+| `paywall_viewed`, `paywall_view` | `ViewContent` |
+| `paywall_plan_selected` | `InitiateCheckout` |
+
+A `Purchase` needs a numeric `value` of zero or more and an ISO 4217 `currency`, for example
+`["value": 9.99, "currency": "USD"]`; an event without both keeps its own name and arrives as a
+custom event, which value bidding cannot use. A destination whose renewal setting is `custom` sends
+`subscription_renewed` under its own name, so `Purchase` counts one-time purchases only.
+
+Meta destinations send website events unless their credential sets `actionSource` to `app` (a
+dataset linked to a Meta app), and TikTok destinations unless they set `eventSource` to `app`. App
+events are sent under the canonical names above (`first_open`, `purchase`, ...), not renamed, so
+Meta and TikTok receive them as custom events, not as their standard events, and a campaign that
+can only optimise on a standard event gets none from them. Keep the website default unless the
+campaign is built on custom app events. Set these up with the
+[Meta guide](https://attrikit.io/en/docs/integrations/meta) and the
+[TikTok guide](https://attrikit.io/en/docs/integrations/tiktok). Google receives nothing yet: until
+Google approves AttriKit as an app analytics provider, every Google upload is refused with
+`google_certification_required`.
 
 ## Engagement signals
 
@@ -297,11 +390,27 @@ Fine values are 0 for an install, 1 for activation, 2 for a trial, then one per 
 from 3 (any revenue) upward; coarse values are `low` once engaged, `medium` for a trial, `high` once
 paid. Tracked events raise the value by themselves: the activation event, `trial_started` or
 `intro_started`, and `purchase`, `purchase_completed`, `subscription_started` or
-`subscription_renewed` with a numeric `value` and the schema's `currency`. Revenue AttriKit cannot
-see on the device can be added with `AttriKit.recordConversion(.revenue(9.99))`. Values only ever
-go up, and the window locks at the top bucket. Do not call SKAdNetwork or AdAttributionKit update
-APIs yourself: a second writer overwrites these values, and the postback decodes against the wrong
-schema. The update goes through SKAdNetwork, which Apple mirrors into AdAttributionKit.
+`subscription_renewed` with a numeric `value` and the schema's `currency`. Values only ever go up,
+and the window locks at the top bucket.
+
+An app whose trials and purchases reach AttriKit from RevenueCat, and are not tracked on the
+device, raises the value itself, from the purchase result its own code already receives:
+
+```swift
+AttriKit.recordConversion(.trialStarted)   // a trial or introductory offer began
+AttriKit.recordConversion(.revenue(9.99))  // an amount charged, in the schema's currency
+```
+
+`recordConversion` only updates the conversion value on the device: it sends no event and adds no
+revenue to AttriKit, so it never counts a purchase RevenueCat reports a second time. This is also
+how a Superwall app, which must not track `transaction_complete` as a purchase (above), keeps its
+values moving. AttriKit stores each postback's fine and coarse values as Apple sends them, without
+decoding them against your schema, so keep each schema version and its `revenueThresholds` in your
+own records, and give the same buckets to any ad network that asks for your conversion value
+mapping.
+
+Do not call SKAdNetwork or AdAttributionKit update APIs yourself: a second writer overwrites these
+values, and the postback decodes against the wrong schema. The update goes through SKAdNetwork, which Apple mirrors into AdAttributionKit.
 
 ## EU consent for Google (EEA, UK, Switzerland)
 
@@ -337,22 +446,49 @@ usage description:
 <string>We use your device identifier to measure advertising performance.</string>
 ```
 
-Request ATT from an appropriate UI moment before starting AttriKit when IDFA must be in
-the first first-open payload. A denial still starts measurement, and AttriKit's servers
-then deliver that install's events to your connected destinations without the IDFA:
+AttriKit starts at launch, never waiting for the ATT prompt, and ATT only ever upgrades its
+consent. Launch and the prompt are two separate places in your code:
+
+- **At launch**, start with `.trackingGranted` when ATT is already authorized and
+  `.measurementGranted` otherwise. `ATTrackingManager.trackingAuthorizationStatus` answers that
+  without showing a prompt. Do not use `AttriKitTracking.advertisingIdentifier` for it: it is also
+  `nil` on an authorized device that reports an all-zero IDFA, such as the Simulator, and starting
+  that install under `.measurementGranted` would withdraw the tracking consent it gave. Reading
+  `AttriKitTracking.vendorIdentifier` before `start` registers the tracking module, so the first
+  open carries the IDFV.
+- **Where your UI asks for tracking** (after onboarding, for example), call `requestConsent()`
+  once and pass a grant on.
 
 ```swift
+import AppTrackingTransparency
 import AttriKitCore
 import AttriKitTracking
 
+// At launch, every launch. Never shows the ATT prompt.
+_ = AttriKitTracking.vendorIdentifier   // registers the module: the first open carries the IDFV
+AttriKit.start(
+    apiKey: "YOUR_PUBLISHABLE_KEY",
+    consent: ATTrackingManager.trackingAuthorizationStatus == .authorized ? .trackingGranted : .measurementGranted
+)
+
+// Only where your UI asks for tracking, for example after onboarding.
 Task {
-    let trackingConsent = await AttriKitTracking.requestConsent()
-    let sdkConsent: AttriKitConsent = trackingConsent == .trackingGranted
-        ? .trackingGranted
-        : .measurementGranted
-    AttriKit.start(apiKey: "YOUR_PUBLISHABLE_KEY", consent: sdkConsent)
+    if await AttriKitTracking.requestConsent() == .trackingGranted {
+        AttriKit.setConsent(.trackingGranted)
+    } // any other answer: leave measurement as it is
 }
 ```
+
+Before the answer, and after a denial, AttriKit's servers deliver the install's events to your
+connected destinations without the IDFA; a grant adds it. Pass on a grant only.
+`requestConsent()` answers `.denied` when the user declined ATT, and `.unknown` where ATT is
+unavailable or the usage description is missing; neither is a measurement answer, and passing
+either to AttriKit would stop measuring an install the integration above measures. If your app
+offers its own opt-out of measurement, start a user who took it with `.revoked` on every launch,
+from your app's stored choice, and do not call `setConsent(.trackingGranted)` for them: it would
+measure them again. Because the launch check reads the current ATT setting, a user who turns
+tracking off in iOS Settings is started under `.measurementGranted` on the next launch, and
+AttriKit records the withdrawal (below).
 
 If `requestConsent()` is called while the application is inactive or backgrounded, it waits for
 the next active state before invoking Apple's ATT prompt and records that wait in the system log.
@@ -362,16 +498,6 @@ never returns Apple's all-zero sentinel. `AttriKitTracking.vendorIdentifier` exp
 IDFV without requiring ATT. Once the tracking module has been used, AttriKit forwards
 IDFV and, only when authorized, IDFA in the first-open payload and later identify
 payloads. On macOS, ATT is unavailable and `requestConsent()` returns `.unknown`.
-
-If measurement already started under `.measurementGranted`, for example when the app asks for
-ATT after onboarding, pass the answer to AttriKit once you have it:
-
-```swift
-let trackingConsent = await AttriKitTracking.requestConsent()
-if trackingConsent == .trackingGranted {
-    AttriKit.setConsent(.trackingGranted)
-}
-```
 
 AttriKit keeps an IDFA only for an install it holds as tracking-consented, so the SDK first sends
 a tracking consent receipt and sends the IDFA in an identify payload once AttriKit has accepted
@@ -387,14 +513,30 @@ as a withdrawal, which is also how AttriKit learns that ATT was turned off in Se
 sent while consent is not `.trackingGranted`.
 
 The tracking and link-token module manifests carry no `NSPrivacyTracking` and no
-`NSPrivacyTrackingDomains` key. Keep `attrikit.io` out of `NSPrivacyTrackingDomains` in
-your host app's privacy manifest too: iOS blocks every request to any listed domain
-whenever ATT is not authorized, which would disable non-ATT ingest and `/v1/privacy/delete`.
-Because Apple's TN3181 rejects a manifest with `NSPrivacyTracking=true` and an empty domain
-list, omit both keys or set `NSPrivacyTracking=false` if your app connects to no other
-tracking-only domain, while keeping your App Store Connect App Privacy answers and
-`NSUserTrackingUsageDescription` accurate. The SDK modules' collected data types keep their
-tracking flags, and AttriKit still gates IDFA access on ATT authorization.
+`NSPrivacyTrackingDomains` key, because the SDK cannot know the runtime `AttriKitEndpoint`
+and Apple's TN3181 rejects a manifest that declares `NSPrivacyTracking=true` with an empty
+domain list. Their collected data types still carry the tracking flag, which is what the
+App Store answers below declare.
+
+**Do not add `attrikit.io` to `NSPrivacyTrackingDomains`.** Keep the ingest host (`attrikit.io`)
+out of `NSPrivacyTrackingDomains`, in your app's own privacy manifest as in AttriKit's. iOS
+blocks every request to a domain listed there while the user has not allowed tracking, and that
+host receives the first open, events, consent receipts and `deleteData()` (`/v1/privacy/delete`)
+requests of every user: listing it stops measurement and erasure for everyone who declined ATT
+or was never asked. AttriKit's module manifests have kept it out since 2.2.1 (2.2.0 listed it).
+AttriKit gates the IDFA on ATT authorization at runtime instead.
+
+**What your app's own manifest declares.** It depends on the other tracking domains your app
+contacts, never on AttriKit:
+
+- An app with other tracking SDKs sets `NSPrivacyTracking=true` and lists those SDKs' tracking
+  domains in `NSPrivacyTrackingDomains`, never `attrikit.io`.
+- An app with no other tracking domain omits `NSPrivacyTracking` and `NSPrivacyTrackingDomains`, or
+  sets `NSPrivacyTracking=false`, rather than listing `attrikit.io`: TN3181 rejects
+  `NSPrivacyTracking=true` with an empty domain list.
+- Either way, the tracking use of what AttriKit sends is declared in App Store Connect, in the App
+  Privacy answers under "What your app must declare" below, which must stay accurate, and
+  `NSUserTrackingUsageDescription` stays in Info.plist. There is no separate host for IDFA traffic.
 
 ## Revocation and deletion identity
 
@@ -504,7 +646,9 @@ to.
   user authorized tracking. For an install matched on device signals, AttriKit's match
   confidence. AttriKit sends TikTok no country of its own; a country in the event's
   properties reaches TikTok with them.
-- **Google (App Conversion Tracking API).** The event type, time and properties, including
+- **Google (App Conversion Tracking API).** Not sent today: until Google approves AttriKit as an
+  app analytics provider, every Google upload is refused with `google_certification_required`
+  and Google receives nothing. Once it is approved: the event type, time and properties, including
   value and currency. A first-open time and the app, OS and SDK versions, read from the
   event's own `first_open_at`, `app_version`, `os_version` and `sdk_version` properties: an
   event without them sends `unknown` for each version and its own time as the first-open

@@ -239,8 +239,24 @@ actor CoreRuntime {
     private let establishedInstallationID = EstablishedInstallationID()
     private var sessionID = UUID()
     private var bufferedBeforeStart: [BufferedEvent] = []
-    private var pendingUserID: String?
-    private var funnelIdentity = FunnelIdentity()
+    private var user = UserIdentity()
+    /// Whether `user` stands on the record an earlier launch stored. Until it does, what the host says
+    /// is kept in `identityChanges` too and replayed on that record, which it must not overwrite.
+    private var userLoaded = false
+    private var identityChanges: [IdentityChange] = []
+    /// The user the server last answered for, for good or by a permanent refusal. Compared with
+    /// `user` rather than kept as a flag, so no path that changes `user` can forget to raise it.
+    private var settledUser: UserIdentity?
+    /// Whether the server has yet to hear who is present. Events do not leave before one more try: it
+    /// would take them for the previous person's.
+    private var identifyOwed: Bool {
+        user != settledUser && (pendingUserID != nil || !funnelIdentity.isEmpty)
+    }
+    /// Someone the waiting first open describes has left. Read at the moment it is sent, because the
+    /// bytes were loaded before several suspensions.
+    private var firstOpenDropsHashes = false
+    private var pendingUserID: String? { user.userID }
+    private var funnelIdentity: FunnelIdentity { user.presentHashes }
     private var exactToken: ExactTokenReference?
     /// The LATEST answer, not the first. It used to be written once and returned for the life of
     /// the process, and the poll stopped the moment anything was in it -- so the first answer, which
@@ -299,8 +315,12 @@ actor CoreRuntime {
     private var deferredIdentify = false
     /// The deferred re-fire is a detached job whose result nothing reads, so there was no handle on
     /// it at all -- and therefore no way for anything, a test included, to be ordered after the
-    /// spend decision it makes. Retained purely so that ordering is expressible.
+    /// spend decision it makes. Non-nil only while an identify is running, so a flush can tell one it
+    /// has just waited for from one that failed a while ago.
     private var identifyTask: Task<Void, Never>?
+    private var identifyTaskGeneration = 0
+    /// Whom the last identify to leave was about; nil while `identifyTask` has yet to send.
+    private var attemptedUser: UserIdentity?
     private var attributionETag: String?
     private var sessionTrackingEnabled = true
     private var lifecycleObservationStarted = false
@@ -975,19 +995,79 @@ actor CoreRuntime {
         } else {
             sanitized = nil
         }
-        pendingUserID = sanitized
+        await changeUser(.user(sanitized))
+    }
+
+    /// Applies one call of the host about its user, then stores and sends it once measurement runs.
+    private func changeUser(_ change: IdentityChange) async {
+        let previous = user
+        let changed = user.apply(change)
+        guard userLoaded else {
+            identityChanges.append(change)
+            return
+        }
+        if case .hashes = change, !changed { return }
+        // Kept in memory until measurement resumes: `beginMeasurement` compares it with the record.
         guard consent.allowsMeasurement, !deletionPending else { return }
-        await configuration.storage.setUserID(sanitized)
-        await submitIdentify()
+        await storeUser(replacing: previous)
+        await startIdentify().value
+    }
+
+    /// A first open still waiting for a connection must not bring back someone who has left. What the
+    /// present user gave follows in the identify after it.
+    private func storeUser(replacing previous: UserIdentity) async {
+        let dropped = user.dropped(from: previous)
+        if dropped, !firstOpenRegistered {
+            dropHashesFromSelectedFirstOpen()
+            if !funnelIdentity.isEmpty { deferredIdentify = true }
+        }
+        await configuration.storage.setUserIdentity(user, firstOpenHashes: dropped ? .droppedWhileWaiting : .kept)
+    }
+
+    private func dropHashesFromSelectedFirstOpen() {
+        firstOpenDropsHashes = true
+        if let selected = selectedFirstOpenBody {
+            selectedFirstOpenBody?.body = FirstOpenEnvelope.withoutHashes(selected.body)
+        }
+    }
+
+    /// `identifyTask` lets a flush wait for the identify in flight rather than overtake it.
+    @discardableResult
+    private func startIdentify() -> Task<Void, Never> {
+        identifyTaskGeneration += 1
+        let generation = identifyTaskGeneration
+        attemptedUser = nil
+        let task = Task {
+            _ = await self.submitIdentify()
+            if self.identifyTaskGeneration == generation { self.identifyTask = nil }
+        }
+        identifyTask = task
+        return task
+    }
+
+    /// Nobody is signed in and nothing is stored, as after a wipe.
+    private func forgetUser() {
+        user = UserIdentity()
+        userLoaded = false
+        identityChanges.removeAll()
+        settledUser = nil
+        firstOpenDropsHashes = false
+    }
+
+    /// Erasing is allowed in every consent state and before `start`. Nothing is sent: the install and
+    /// its attribution are the device's, not the user's.
+    func resetUser() async {
+        user = UserIdentity()
+        // Replayed as well as stored: `beginMeasurement` may already be reading the record.
+        identityChanges = userLoaded ? [] : [.reset]
+        // What was raised for that person. A link token is the install's and still has to leave.
+        deferredIdentify = exactToken != nil
+        dropHashesFromSelectedFirstOpen()
+        await configuration.storage.setUserIdentity(UserIdentity(), firstOpenHashes: .dropped)
     }
 
     func setFunnelIdentity(_ identity: FunnelIdentity) async {
-        let merged = funnelIdentity.merged(with: identity)
-        guard merged != funnelIdentity else { return }
-        funnelIdentity = merged
-        guard consent.allowsMeasurement, !deletionPending, apiKey != nil, self.identity != nil else { return }
-        await configuration.storage.setFunnelIdentity(merged)
-        await submitIdentify()
+        await changeUser(.hashes(identity))
     }
 
     func refreshTrackingEvidence() async {
@@ -1035,7 +1115,7 @@ actor CoreRuntime {
         setAttributionCache(nil)
         attributionETag = nil
         exactToken = nil
-        funnelIdentity = FunnelIdentity()
+        forgetUser()
         bufferedBeforeStart.removeAll()
         resetSessionState()
         await waitForNetworkQuiescence()
@@ -1054,7 +1134,7 @@ actor CoreRuntime {
         try await configuration.storage.completeDeletion()
 
         identity = nil
-        pendingUserID = nil
+        forgetUser()
         manualDMA = nil
         sessionID = UUID()
         consent = .unknown
@@ -1089,22 +1169,27 @@ actor CoreRuntime {
             return
         }
         guard let identity else { return }
-        if let pendingUserID {
-            await configuration.storage.setUserID(pendingUserID)
-        } else {
-            pendingUserID = await configuration.storage.storedUserID()
+        // Always the record, also when `user` is loaded: what the host said while measurement was off
+        // reached neither the record nor the server.
+        let storedUser = await configuration.storage.storedUserIdentity()
+        // A wipe during that read has emptied the record it returned.
+        guard self.identity?.installEpochID == identity.installEpochID, consent.allowsMeasurement, !deletionPending else { return }
+        if !userLoaded {
+            user = identityChanges.reduce(into: storedUser) { $0.apply($1) }
+            identityChanges.removeAll()
+            userLoaded = true
+            // The launch that stored hashes without an id has sent them.
+            settledUser = storedUser.userID == nil ? storedUser : nil
         }
-        let storedFunnel = await configuration.storage.storedFunnelIdentity()
-        let mergedFunnel = storedFunnel.merged(with: funnelIdentity)
-        let funnelChangedFromStored = mergedFunnel != storedFunnel
-        funnelIdentity = mergedFunnel
-        if !mergedFunnel.isEmpty {
-            await configuration.storage.setFunnelIdentity(mergedFunnel)
-            if funnelChangedFromStored {
-                let storedBody = await configuration.storage.firstOpenBody(installEpochID: identity.installEpochID, consent: consent)
-                if identity.localEpochPresent || storedBody != nil {
-                    deferredIdentify = true
-                }
+        let funnelChangedFromStored = funnelIdentity != storedUser.presentHashes
+        await storeUser(replacing: storedUser)
+        if firstOpenRegistered {
+            // One that is running and has not left yet will carry the present user.
+            if identifyOwed, identifyTask == nil || (attemptedUser != nil && attemptedUser != user) { startIdentify() }
+        } else if !funnelIdentity.isEmpty, funnelChangedFromStored {
+            let storedBody = await configuration.storage.firstOpenBody(installEpochID: identity.installEpochID, consent: consent)
+            if identity.localEpochPresent || storedBody != nil {
+                deferredIdentify = true
             }
         }
         let pending = bufferedBeforeStart
@@ -1314,7 +1399,11 @@ actor CoreRuntime {
                           selectedFirstOpenBody.consent == consent {
                     data = selectedFirstOpenBody.body
                 } else {
-                    let encoded = try attriKitJSONEncoder().encode(envelope)
+                    // The person can have changed since the envelope was built, above two reads.
+                    firstOpenDropsHashes = false
+                    var current = envelope
+                    current.webFirstParty = funnelIdentity.isEmpty ? nil : WebFirstPartyIdentity(funnelIdentity)
+                    let encoded = try attriKitJSONEncoder().encode(current)
                     // Recorded under the consent that BUILT these bytes, not under whatever the
                     // consent is now: a change landing on the storage read above would otherwise
                     // file an idfa-carrying body under a consent that forbids it, and the
@@ -1343,12 +1432,17 @@ actor CoreRuntime {
             } else {
                 return
             }
+            let tokenHeader = await appleAdsTokenHeader(epoch: identity.installEpochID)
+            if firstOpenDropsHashes { await configuration.storage.dropFirstOpenHashes(evenIfRegistered: false) }
+            // Nothing suspends between here and the send.
+            guard consent.allowsMeasurement, !deletionPending, self.identity?.installEpochID == identity.installEpochID else { return }
+            let body = firstOpenDropsHashes ? FirstOpenEnvelope.withoutHashes(data) : data
             let builtInThisProcess = selectedFirstOpenBody?.installEpochID == identity.installEpochID
-                && selectedFirstOpenBody?.body == data
+                && selectedFirstOpenBody?.body == body
             var request = RequestFactory(baseURL: configuration.baseURL, apiKey: apiKey)
-                .post(path: "v1/ingest/first-open", body: data, idempotencyKey: identity.installEpochID.uuidString.lowercased())
-            if let header = await appleAdsTokenHeader(epoch: identity.installEpochID) {
-                request.setValue(header, forHTTPHeaderField: Self.appleAdsTokenHeaderName)
+                .post(path: "v1/ingest/first-open", body: body, idempotencyKey: identity.installEpochID.uuidString.lowercased())
+            if let tokenHeader {
+                request.setValue(tokenHeader, forHTTPHeaderField: Self.appleAdsTokenHeaderName)
             }
             let submittedEpoch = identity.installEpochID
             let response = try await sendMeasurementRequest(request)
@@ -1525,13 +1619,19 @@ actor CoreRuntime {
         // checks it and the token is spent below, on acknowledgement, so an unacknowledged identify
         // leaves it re-acceptable on the next launch. Making identify durable is the real fix and
         // is not this change.
+        let sentUser = user
+        attemptedUser = sentUser
         let outcome = try? await sendMeasurementRequest(request)
         let delivered = outcome != nil && (200..<300).contains(outcome?.statusCode ?? -1)
+        if let outcome,
+           delivered || (Self.isPermanentClientFailure(outcome.statusCode) && !Self.isUnknownInstallEpoch(outcome)) {
+            settledUser = sentUser
+        }
         if !delivered {
             #if canImport(os)
             os_log(
                 .error,
-                "AttriKit: identify was not acknowledged (HTTP \(outcome?.statusCode ?? -1, privacy: .public)). It is not retried within this launch."
+                "AttriKit: identify was not acknowledged (HTTP \(outcome?.statusCode ?? -1, privacy: .public)). Unless the server refused it for good, the user id is tried again before the next events leave."
             )
             #endif
         }
@@ -1727,7 +1827,10 @@ actor CoreRuntime {
         // when a userID was pending, producing two posts with different idempotency keys.
         if deferredIdentify || pendingUserID != nil {
             deferredIdentify = false
-            identifyTask = Task { await self.submitIdentify() }
+            startIdentify()
+        } else {
+            // The first open carried whatever there was to say.
+            settledUser = user
         }
         scheduleQueueFlush()
     }
@@ -1766,10 +1869,16 @@ actor CoreRuntime {
         // `.empty`) keeps the queue task alive on its backoff so nothing is lost if the
         // settle-time kick is ever missed.
         guard firstOpenRegistered else { return .retry }
+        let runningIdentify = identifyTask
         do {
             guard let batch = try await configuration.storage.nextEventBatch(now: configuration.now()) else {
                 return .empty
             }
+            // The server learns who signed in before it receives what they did. One try per flush: an
+            // identify it will not take holds nothing back.
+            await runningIdentify?.value
+            if identifyOwed, runningIdentify == nil || attemptedUser != user { await startIdentify().value }
+            guard consent.allowsMeasurement, !deletionPending, firstOpenRegistered else { return .retry }
             let data = try attriKitJSONEncoder().encode(EventBatch(batchID: batch.batchID, events: batch.events))
             let request = RequestFactory(baseURL: configuration.baseURL, apiKey: apiKey)
                 .post(path: "v1/ingest/events:batch", body: data, idempotencyKey: batch.batchID)
@@ -2372,8 +2481,7 @@ actor CoreRuntime {
         bufferedBeforeStart.removeAll()
         exactToken = nil
         selectedFirstOpenBody = nil
-        pendingUserID = nil
-        funnelIdentity = FunnelIdentity()
+        forgetUser()
         resetSessionState()
         var erasureSucceeded = true
         do {
@@ -2382,8 +2490,7 @@ actor CoreRuntime {
             erasureSucceeded = false
             configuration.diagnostic("AttriKit: queue erasure failed during consent revocation: \(error)")
         }
-        await configuration.storage.setUserID(nil)
-        await configuration.storage.setFunnelIdentity(nil)
+        await configuration.storage.setUserIdentity(UserIdentity())
         do {
             try await configuration.storage.setRetryState(nil)
         } catch {
